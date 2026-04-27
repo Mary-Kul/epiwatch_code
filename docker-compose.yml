@@ -1,0 +1,13 @@
+services:
+  jupyter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: epiwatch
+    ports:
+      - "8888:8888"
+    volumes:
+      - ../:/workspace
+    environment:
+      - JUPYTER_TOKEN=epiwatch
+    restart: unless-stopped
