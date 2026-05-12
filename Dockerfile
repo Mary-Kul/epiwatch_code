@@ -6,6 +6,9 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Устанавливаем kernel для Jupyter
+RUN python -m ipykernel install --user --name=python3 --display-name "Python 3.11"
+
 EXPOSE 8888
 
 CMD ["jupyter", "lab", \

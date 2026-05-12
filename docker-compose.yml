@@ -7,7 +7,8 @@ services:
     ports:
       - "8888:8888"
     volumes:
-      - ../:/workspace
+      - ../epiwatch_code:/workspace/epiwatch_code
+      - ../../data/epiwatch:/workspace/data
     environment:
       - JUPYTER_TOKEN=epiwatch
-    restart: unless-stopped
+    restart: unless-stopped 
