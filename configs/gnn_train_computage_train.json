@@ -1,0 +1,21 @@
+{
+  "feature_set": "panel3833",
+  "artifacts_dir": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833",
+  "data_root": "/workspace/data/computage_bench",
+  "panel_path": "/workspace/data/CpG_sites_names.tsv",
+  "split_json": "/workspace/data/computage_bench/computage_train_stratified_split.json",
+  "epochs": 140,
+  "batch_size": 1,
+  "learning_rate": 0.0005,
+  "weight_decay": 0.005,
+  "val_fraction": 0.1,
+  "seed": 0,
+  "hidden_dim": 32,
+  "dropout": 0.2,
+  "conv_type": "gcn",
+  "device": null,
+  "max_train_samples": null,
+  "max_val_samples": null,
+  "tensorboard_dir": null,
+  "log_every_steps": 10
+}

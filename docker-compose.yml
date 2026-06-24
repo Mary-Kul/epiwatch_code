@@ -4,11 +4,13 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: epiwatch
+    gpus: all
     ports:
       - "8888:8888"
+      - "6006:6006"
     volumes:
       - ../epiwatch_code:/workspace/epiwatch_code
       - ../../data/epiwatch:/workspace/data
     environment:
       - JUPYTER_TOKEN=epiwatch
-    restart: unless-stopped 
+    restart: unless-stopped

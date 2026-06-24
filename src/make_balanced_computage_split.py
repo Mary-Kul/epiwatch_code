@@ -6,7 +6,16 @@ import os
 from datetime import datetime
 from sklearn.model_selection import train_test_split
 
-def make_balanced_split(data_dir, output_path, test_size=0.2, seed=42, age_min=0, age_max=120, age_bin_years=10):
+def make_balanced_split(
+    data_dir,
+    output_path,
+    test_size=0.2,
+    seed=42,
+    age_min=0,
+    age_max=120,
+    age_bin_years=10,
+    source_split="all",
+):
     """
     Creates a balanced train/test split for ComputAge data.
     """
@@ -24,6 +33,8 @@ def make_balanced_split(data_dir, output_path, test_size=0.2, seed=42, age_min=0
     bench_df['SourceSplit'] = 'computage_benchmark'
     
     df = pd.concat([train_df, bench_df], ignore_index=True)
+    if source_split != "all":
+        df = df[df["SourceSplit"] == source_split].reset_index(drop=True)
     initial_count = len(df)
     
     # 2. Filtering and Cleaning
@@ -51,7 +62,10 @@ def make_balanced_split(data_dir, output_path, test_size=0.2, seed=42, age_min=0
     # We want to balance by: AgeBin, Class, Gender, PlatformID, Tissue, CellType
     # To avoid too many unique strata with 1 sample, we'll use a fallback mechanism
     
-    strat_cols = ['AgeBin', 'Class', 'Gender', 'PlatformID', 'Tissue', 'CellType']
+    if source_split == "computage_train":
+        strat_cols = ['AgeBin', 'Gender', 'PlatformID', 'CellType']
+    else:
+        strat_cols = ['AgeBin', 'Class', 'Gender', 'PlatformID', 'Tissue', 'CellType']
     
     # Fill NAs for stratification
     # Note: AgeBin is categorical, so we need to add 'UNKNOWN' to categories if it has NAs
@@ -72,14 +86,23 @@ def make_balanced_split(data_dir, output_path, test_size=0.2, seed=42, age_min=0
     def get_strat_key(row, cols):
         return '_'.join([str(row[c]) for k, c in enumerate(cols)])
 
-    fallback_levels = [
-        ['AgeBin', 'Class', 'Gender', 'PlatformID', 'Tissue', 'CellType'],
-        ['AgeBin', 'Class', 'Gender', 'PlatformID'],
-        ['AgeBin', 'Class', 'PlatformID'],
-        ['AgeBin', 'Class'],
-        ['AgeBin'],
-        ['SourceSplit'] # Very broad fallback
-    ]
+    if source_split == "computage_train":
+        fallback_levels = [
+            ['AgeBin', 'Gender', 'PlatformID', 'CellType'],
+            ['AgeBin', 'Gender', 'PlatformID'],
+            ['AgeBin', 'PlatformID'],
+            ['AgeBin'],
+            ['SourceSplit'] # Very broad fallback
+        ]
+    else:
+        fallback_levels = [
+            ['AgeBin', 'Class', 'Gender', 'PlatformID', 'Tissue', 'CellType'],
+            ['AgeBin', 'Class', 'Gender', 'PlatformID'],
+            ['AgeBin', 'Class', 'PlatformID'],
+            ['AgeBin', 'Class'],
+            ['AgeBin'],
+            ['SourceSplit'] # Very broad fallback
+        ]
     
     df['strat_key'] = df[fallback_levels[0]].astype(str).agg('_'.join, axis=1)
     
@@ -160,14 +183,21 @@ def make_balanced_split(data_dir, output_path, test_size=0.2, seed=42, age_min=0
             "age_min": age_min,
             "age_max": age_max,
             "age_bin_years": age_bin_years,
-            "population": "all_samples_including_conditions"
+            "source_split": source_split,
+            "population": "computage_train_only" if source_split == "computage_train" else "all_samples_including_conditions",
+            "stratification_columns": strat_cols,
         },
-        "logic_description": "Balanced split across train and benchmark metadata to minimize domain shift.",
+        "logic_description": (
+            "Balanced split inside ComputAge train metadata only."
+            if source_split == "computage_train"
+            else "Balanced split across train and benchmark metadata to minimize domain shift."
+        ),
         "logic_steps": [
             "Merged computage_train_meta.tsv and computage_bench_meta.tsv",
+            f"Filtered SourceSplit to {source_split}" if source_split != "all" else "Kept all SourceSplit values",
             f"Filtered Age to range [{age_min}, {age_max}]",
             f"Created age bins of {age_bin_years} years",
-            "Constructed stratification key using AgeBin, Class, Gender, PlatformID, Tissue, CellType",
+            f"Constructed stratification key using {', '.join(strat_cols)}",
             "Applied fallback stratification for small strata to ensure deterministic split",
             "Performed stratified train/test split"
         ],
@@ -192,6 +222,12 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=str, default="/workspace/data/computage_bench/balanced_train_test_split.json", help="Path to save the JSON output")
     parser.add_argument("--test-size", type=float, default=0.2, help="Proportion of the dataset to include in the test split")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility")
+    parser.add_argument(
+        "--source-split",
+        choices=["all", "computage_train", "computage_benchmark"],
+        default="all",
+        help="SourceSplit population to split. Use computage_train to train/evaluate only within original ComputAge train.",
+    )
     
     args = parser.parse_args()
     
@@ -199,5 +235,6 @@ if __name__ == "__main__":
         data_dir=args.data_dir,
         output_path=args.output,
         test_size=args.test_size,
-        seed=args.seed
+        seed=args.seed,
+        source_split=args.source_split,
     )

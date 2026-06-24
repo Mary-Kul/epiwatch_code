@@ -78,7 +78,8 @@ def build_xy(sample_ids, sample_metadata, feature_columns, data_root):
                 logger.error(f"Could not find CpG ID column in {pq_path.name}")
                 continue
 
-            df = pd.read_parquet(pq_path, columns=ds_samples)
+            columns = [cpg_col] + ds_samples
+            df = pd.read_parquet(pq_path, columns=columns)
             # If the CpG IDs are in a column, set it as index
             if cpg_col in df.columns:
                 df = df.set_index(cpg_col)
