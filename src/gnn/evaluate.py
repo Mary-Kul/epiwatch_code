@@ -4,12 +4,13 @@ import logging
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import pearsonr
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from src.data_loading import load_split_info
 from src.feature_sets import get_panel_3833
 from src.gnn.dataset import MethylationGraphDataset, require_torch
-from src.gnn.groups import load_chromosome_groups, load_gene_hub_groups
+from src.gnn.groups import load_chromosome_groups, load_gene_hub_groups, load_annotations
 from src.gnn.model import SequenceGraphAgeModel, degree_histogram
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -70,6 +71,27 @@ def evaluate(args):
     checkpoint_path = resolve_checkpoint_path(args)
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     pooling_mode = checkpoint.get("pooling_mode", args.pooling_mode)
+
+    # Use checkpoint parameters with fallback to config file if keys are missing in the checkpoint
+    config_params = {}
+    if args.config:
+        try:
+            with open(args.config) as f:
+                config_params = json.load(f)
+        except Exception as e:
+            logger.warning("Could not load config file for fallbacks: %s", e)
+
+    num_nodes = checkpoint.get("num_nodes", len(cpg_sites))
+    positional_dim = checkpoint.get("positional_dim", test_ds.positional_features.shape[1])
+    sequence_dim = checkpoint.get("sequence_dim", test_ds.sequence_features.shape[1])
+    hidden_dim = checkpoint.get("hidden_dim", config_params.get("hidden_dim", 16))
+    conv_type = checkpoint.get("conv_type", config_params.get("conv_type", "gcn"))
+    dropout = checkpoint.get("dropout", config_params.get("dropout", 0.2))
+    group_head_dim = checkpoint.get("group_head_dim", config_params.get("group_head_dim", 1))
+    group_combiner = checkpoint.get("group_combiner", config_params.get("group_combiner"))
+    if group_combiner == "none":
+        group_combiner = None
+
     group_ids = None
     group_names = checkpoint.get("group_names")
     if pooling_mode == "chromosome":
@@ -91,29 +113,68 @@ def evaluate(args):
         )
 
     edge_index = test_ds.edge_index
-    degree = degree_histogram(edge_index, len(cpg_sites)) if checkpoint["conv_type"] == "pna" else None
+    degree = degree_histogram(edge_index, len(cpg_sites)) if conv_type == "pna" else None
     model = SequenceGraphAgeModel(
-        num_nodes=checkpoint["num_nodes"],
-        positional_dim=checkpoint["positional_dim"],
-        sequence_dim=checkpoint["sequence_dim"],
-        hidden_dim=checkpoint["hidden_dim"],
-        conv_type=checkpoint["conv_type"],
+        num_nodes=num_nodes,
+        positional_dim=positional_dim,
+        sequence_dim=sequence_dim,
+        hidden_dim=hidden_dim,
+        conv_type=conv_type,
         degree=degree,
-        dropout=checkpoint["dropout"],
+        dropout=dropout,
         edge_index=edge_index,
-        edge_attr=test_ds.edge_attr if checkpoint["conv_type"] == "pna" else None,
+        edge_attr=test_ds.edge_attr if conv_type == "pna" else None,
         positional_features=test_ds.positional_features,
         sequence_features=test_ds.sequence_features,
         pooling_mode=pooling_mode,
         group_ids=group_ids,
         group_names=group_names,
+        group_head_dim=group_head_dim,
+        group_combiner=group_combiner,
     )
     state_dict = {
         key: value
         for key, value in checkpoint["model_state_dict"].items()
         if not key.startswith("static_")
     }
-    model.load_state_dict(state_dict)
+    
+    try:
+        model.load_state_dict(state_dict)
+    except RuntimeError as e:
+        if "size mismatch for chromosome_heads" in str(e) and pooling_mode == "chromosome":
+            logger.info("Size mismatch detected with numerical sorting. Retrying with lexicographical chromosome sorting...")
+            
+            # Use lexicographical sorting
+            annotations = load_annotations(artifacts_dir, cpg_sites=cpg_sites, annotation_path=args.annotation_path)
+            chrom = annotations["chrom"].fillna("").astype(str)
+            lex_chrom_names = sorted([name for name in chrom.unique() if name], key=lambda x: str(x))
+            chrom_to_id = {name: idx for idx, name in enumerate(lex_chrom_names)}
+            group_ids = torch.as_tensor([chrom_to_id.get(name, -1) for name in chrom], dtype=torch.long)
+            
+            # Recreate model with the lexicographical chromosome groupings
+            model = SequenceGraphAgeModel(
+                num_nodes=num_nodes,
+                positional_dim=positional_dim,
+                sequence_dim=sequence_dim,
+                hidden_dim=hidden_dim,
+                conv_type=conv_type,
+                degree=degree,
+                dropout=dropout,
+                edge_index=edge_index,
+                edge_attr=test_ds.edge_attr if conv_type == "pna" else None,
+                positional_features=test_ds.positional_features,
+                sequence_features=test_ds.sequence_features,
+                pooling_mode=pooling_mode,
+                group_ids=group_ids,
+                group_names=lex_chrom_names,
+                group_head_dim=group_head_dim,
+                group_combiner=group_combiner,
+            )
+            model.load_state_dict(state_dict)
+            logger.info("Successfully loaded state dict with lexicographical chromosome sorting!")
+        else:
+            raise e
+
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     model.to(device)
     model.eval()
@@ -130,11 +191,13 @@ def evaluate(args):
     y_true = np.asarray(y_true, dtype=np.float32)
     y_pred = np.asarray(y_pred, dtype=np.float32)
     mse = mean_squared_error(y_true, y_pred)
+    pearson_corr, _ = pearsonr(y_true, y_pred)
     metrics = {
         "mse": float(mse),
         "rmse": float(np.sqrt(mse)),
         "mae": float(mean_absolute_error(y_true, y_pred)),
         "r2": float(r2_score(y_true, y_pred)),
+        "pearson": float(pearson_corr),
         "num_test_samples": int(len(y_true)),
     }
     metrics_name = mode_filename("gnn_age.json", pooling_mode)
@@ -160,6 +223,8 @@ def parse_args():
     parser.add_argument("--annotation-path", default="/workspace/data/humanmethylation450_15017482_v1-2.csv")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--pooling-mode", choices=["flat", "chromosome", "gene_hub"], default="flat")
+    parser.add_argument("--group-head-dim", type=int, default=1)
+    parser.add_argument("--group-combiner", choices=["none", "additive", "attention", "transformer"], default="none")
     parser.add_argument("--gene-hub-min-cpgs", type=int, default=2)
     parser.add_argument("--experiment-dir", default=None, help="Experiment directory containing models/ and metrics/.")
     parser.add_argument("--checkpoint-path", default=None, help="Explicit checkpoint path to evaluate.")

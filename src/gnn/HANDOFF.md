@@ -1,182 +1,189 @@
-# GNN Pipeline Handoff
+# GNN Sanity Handoff
 
-## Current State
+## Current Goal
 
-Implemented a first-pass GNN pipeline under `src/gnn` for `panel3833` age regression:
+We are debugging why GNN sanity training overfits in `flat` mode but does not overfit in `chromosome` mode.
 
-- `config.py`: default paths and train/graph/sequence configs.
-- `manifest.py`: loads Illumina-style annotation/manifest tables and builds positional node features.
-- `sequence_features.py`: computes the 8 statistical DNA sequence features from 122 bp CpG context.
-- `graph_building.py`: builds the train-only co-methylation graph and saves `edge_index.pt`, `edge_attr.pt`, impute values, and metadata.
-- `preprocess.py`: CLI for data validation, annotations, sequence features, positional features, and graph artifacts.
-- `dataset.py`: PyG dataset returning one graph per sample.
-- `model.py`: sequence gate/projection + PNA/GCN graph model + age MLP.
-- `train.py`: CLI for train/val training and checkpoint saving.
-- `evaluate.py`: CLI for test MAE/MSE/RMSE/R2.
+Known behavior:
 
-Also updated `requirements.txt` with:
+- `flat` sanity can train down to low MSE, previously around `2`.
+- old `chromosome` mean-pooling sanity was stuck near `382` MSE, which is approximately mean-age prediction.
+- The current work replaces old chromosome mean pooling with chromosome-specific heads while preserving a direct CpG-level methylation skip signal.
 
-- `torch`
-- `torch-geometric`
-- `pyfaidx`
+This file is intentionally focused only on the current sanity/chromosome debugging state.
 
-Also fixed `src/data_loading.py` so parquet reads include the CpG ID column (`index` or `ID_REF`) together with requested sample columns. Without this, `build_xy()` could not align methylation values to `cg...` features correctly.
+## Files In Scope
 
-The plan file was not edited after implementation started.
+- `src/gnn/model.py`
+- `src/gnn/train.py`
+- `configs/gnn_sanity_check.json`
 
-## Verified
-
-Inside the running `epiwatch` container:
+Primary command under discussion:
 
 ```bash
-pip install --no-cache-dir -r /workspace/epiwatch_code/requirements.txt
-python -m py_compile /workspace/epiwatch_code/src/gnn/*.py
+python3 -m src.gnn.train \
+  --config /workspace/epiwatch_code/configs/gnn_sanity_check.json \
+  --pooling-mode chromosome \
+  --experiment-name sanity_chromosome
 ```
 
-Smoke preprocessing passed with placeholder reference data:
+## Current Model Design
+
+`flat` path:
+
+```text
+methyl -> sequence gate + positional/sequence features -> GNN -> node_head -> CpG node score
+raw methylation + CpG node score -> age_head over 3833 CpGs
+```
+
+The important property is the direct skip:
+
+```text
+graph_embeddings = node_score + raw_methyl
+```
+
+`chromosome` path has been changed to mimic this skip before chromosome splitting:
+
+```text
+methyl -> sequence gate + positional/sequence features -> GNN -> node_head -> CpG node score
+raw methylation + CpG node score -> scalar feature per CpG
+split CpG scalar features by chromosome
+each chromosome head maps its CpGs to one scalar
+final age_head maps 22 chromosome scalars to age
+```
+
+For `pooling_mode == "chromosome"`:
+
+- each chromosome head receives only scalar CpG features, not `hidden_dim + 1` concatenated features;
+- in sanity mode each chromosome head is intentionally simple:
+
+```text
+Linear(n_cpg_in_chromosome, 1)
+```
+
+- final sanity head is:
+
+```text
+Linear(22, 32) -> ReLU -> Linear(32, 1)
+```
+
+This replaced the previous failed design:
+
+```text
+concat(raw_methyl, GNN_hidden_32) -> chromosome head
+```
+
+That design was too different from the working `flat` path and introduced a large early bottleneck.
+
+## Important Hypotheses
+
+Main hypothesis:
+
+`flat` overfits because raw methylation reaches the final age head as all 3833 CpG-level features. Old `chromosome` failed because it compressed each chromosome too aggressively, first via mean pooling and later through a difficult early per-chromosome bottleneck.
+
+Current test:
+
+Keep the same CpG-level skip as `flat`, then decompose by chromosome with one linear projection per chromosome. If this still fails to overfit, likely causes are:
+
+- chromosome split/indexing bug;
+- final 22-scalar bottleneck is still too restrictive for these 10 samples;
+- optimizer/LR is not suitable;
+- the current edited training script has drifted from the original stable code.
+
+## Current Training Behavior / Caveats
+
+For sanity runs, checkpoint loading is disabled:
+
+```python
+if checkpoint_path.exists() and not args.sanity_check:
+    ...
+```
+
+So sanity starts from scratch even if a checkpoint exists.
+
+The scheduler is skipped in sanity:
+
+```python
+if not args.sanity_check:
+    scheduler.step(val_loss)
+```
+
+Weight decay is forced to `0.0` for sanity, but learning rate should come from the config. The user explicitly requested not to hard-code LR in train code.
+
+Current intended sanity config values:
+
+```json
+"batch_size": 1,
+"learning_rate": 0.001,
+"weight_decay": 0,
+"conv_type": "gcn",
+"sanity_check": true
+```
+
+Do not increase batch size casually. `batch_size=10` caused CUDA OOM with GCN graph expansion.
+
+## Known Code Smells To Check
+
+1. `src/gnn/train.py` was partially rewritten during debugging and may have diverged from the earlier stable version. Verify it before serious training.
+
+2. `load_chromosome_groups()` currently reads the Illumina CSV with `skiprows=7`. This was needed because the file has metadata rows before `[Assay]`.
+
+3. `load_chromosome_groups()` sorts chromosome names lexicographically:
+
+```python
+sorted(..., key=lambda x: str(x))
+```
+
+This gives order like `1, 10, 11, ..., 2, 20, ...`. This is probably not fatal if `group_ids` and `group_names` agree, but it is confusing. Consider numeric chromosome ordering later.
+
+4. `MethylationGraphDataset.__getitem__()` still prints debug lines for first two samples:
+
+```python
+if idx < 2:
+    print(...)
+```
+
+These are noisy and should be removed once the current debugging phase ends.
+
+## Suggested Next Steps
+
+Do not immediately run long training. First inspect the model and run small deterministic checks.
+
+1. Check syntax/lints:
 
 ```bash
 cd /workspace/epiwatch_code
-python -m src.gnn.preprocess \
-  --feature-set panel3833 \
-  --allow-missing-reference \
-  --max-train-samples 12 \
-  --artifacts-root /workspace/epiwatch_code/artifacts/gnn_smoke
+python3 -m py_compile src/gnn/model.py src/gnn/train.py
 ```
 
-Smoke train/eval passed on tiny subsets using `gcn` fallback:
+2. Verify chromosome grouping:
 
-```bash
-python -m src.gnn.train \
-  --artifacts-dir /workspace/epiwatch_code/artifacts/gnn_smoke/panel3833 \
-  --epochs 1 \
-  --max-train-samples 2 \
-  --max-val-samples 1 \
-  --conv-type gcn \
-  --batch-size 1 \
-  --hidden-dim 8
+- `group_ids.numel()` must equal `3833`;
+- there must be `22` groups;
+- no group should be empty;
+- total CpG count across chromosome heads should equal `3833`.
 
-python -m src.gnn.evaluate \
-  --artifacts-dir /workspace/epiwatch_code/artifacts/gnn_smoke/panel3833 \
-  --max-test-samples 2 \
-  --batch-size 1
-```
+3. Forward-pass check on one batch:
 
-Smoke artifacts were removed after verification.
+- create model with `pooling_mode=chromosome`;
+- confirm output shape is `[batch_size]`;
+- confirm chromosome scores would be shape `[batch_size, 22]`;
+- confirm no NaNs.
 
-Additional real-data readiness checks inside `epiwatch`:
+4. Compare trainability with GNN disabled or neutralized:
 
-```bash
-cd /workspace/epiwatch_code
-python -m py_compile src/data_loading.py src/gnn/*.py
-```
-
-Tiny `build_xy()` check passed after the data loading fix:
-
-- shape: `(2, 3833)`
-- NaN fraction: `0.0`
-- first beta values looked real, e.g. `0.9653`, `0.9346`, `0.0333`
-
-## Important Notes
-
-Real preprocessing still needs an external Illumina hg19 annotation/manifest table:
-
-- Use Illumina HumanMethylation450K v1.2 / GEO `GPL13534` as the first source.
-- Required/accepted columns include CpG ID (`Name`, `IlmnID`, `ID`, `ID_REF`, etc.), `CHR`, `MAPINFO`, `SourceSeq`, `UCSC_RefGene_Name`, `UCSC_RefGene_Group`, `UCSC_CpG_Islands_Name`, and `Relation_to_UCSC_CpG_Island`.
-- If coverage is incomplete for `panel3833`, add/merge EPIC annotation rather than using placeholders.
-
-Do not use `--allow-missing-reference` for real training; it only creates placeholder annotations and `N` sequences for smoke tests.
-
-An hg19 FASTA exists on the host:
+The current sanity question is whether chromosome decomposition can overfit. A good diagnostic is to temporarily bypass GNN contribution and use only:
 
 ```text
-/home/maria/data/deepvariant/input/ucsc_hg19.fa
+graph_embeddings = raw_methyl
 ```
 
-The running container currently mounts `/home/maria/data/epiwatch` as `/workspace/data`, so copy the FASTA into mounted data or add a Docker volume before real preprocessing:
+If chromosome heads overfit raw methylation, then GNN path/optimization is the issue. If not, then the 22-scalar chromosome bottleneck is still too restrictive or indexed wrong.
 
-```bash
-mkdir -p /home/maria/data/epiwatch/reference
-cp /home/maria/data/deepvariant/input/ucsc_hg19.fa /home/maria/data/epiwatch/reference/ucsc_hg19.fa
-```
+5. Only after these checks, run a short sanity train.
 
-Data parquet files are present and readable under:
+## Current User Preference
 
-```text
-/workspace/data/computage_bench/data/train
-/workspace/data/computage_bench/data/benchmark
-```
+The user wants surgical debugging and wants findings/hypotheses before train runs. Avoid repeatedly launching full sanity training without first explaining what is being tested.
 
-The smoke graph built from only 12 samples was extremely dense, so it is not representative. For real preprocessing, build the graph from the full train split and expect memory/runtime to be much higher.
-
-## Real Train Runbook
-
-1. Obtain the Illumina hg19 manifest/annotation table and place it under mounted data, for example:
-
-```text
-/home/maria/data/epiwatch/reference/<illumina_manifest>.csv
-```
-
-Inside the container this becomes:
-
-```text
-/workspace/data/reference/<illumina_manifest>.csv
-```
-
-2. Run real preprocessing without `--allow-missing-reference`:
-
-```bash
-docker exec epiwatch bash -lc 'cd /workspace/epiwatch_code && python -m src.gnn.preprocess \
-  --feature-set panel3833 \
-  --annotation-path /workspace/data/reference/<illumina_manifest>.csv \
-  --fasta-path /workspace/data/reference/ucsc_hg19.fa \
-  --artifacts-root /workspace/epiwatch_code/artifacts/gnn_real'
-```
-
-3. Inspect annotation coverage and graph metadata:
-
-```bash
-docker exec epiwatch bash -lc 'python - <<PY
-import json
-root = "/workspace/epiwatch_code/artifacts/gnn_real/panel3833"
-for name in ["preprocess_metadata.json", "graph_metadata.json"]:
-    print("\\n==", name, "==")
-    with open(f"{root}/{name}") as handle:
-        print(json.dumps(json.load(handle), indent=2)[:4000])
-PY'
-```
-
-Expected: annotation coverage should be close to `1.0`. If it is materially lower, stop and fix the annotation source before training.
-
-4. Run a small real-reference PNA smoke train:
-
-```bash
-docker exec epiwatch bash -lc 'cd /workspace/epiwatch_code && python -m src.gnn.train \
-  --artifacts-dir /workspace/epiwatch_code/artifacts/gnn_real/panel3833 \
-  --epochs 2 \
-  --max-train-samples 64 \
-  --max-val-samples 16 \
-  --conv-type pna \
-  --batch-size 1 \
-  --hidden-dim 16'
-```
-
-5. If the smoke train is stable and graph density/GPU memory look acceptable, run full training:
-
-```bash
-docker exec epiwatch bash -lc 'cd /workspace/epiwatch_code && python -m src.gnn.train \
-  --artifacts-dir /workspace/epiwatch_code/artifacts/gnn_real/panel3833 \
-  --epochs 140 \
-  --conv-type pna \
-  --batch-size 1 \
-  --hidden-dim 32'
-```
-
-6. Evaluate the trained checkpoint:
-
-```bash
-docker exec epiwatch bash -lc 'cd /workspace/epiwatch_code && python -m src.gnn.evaluate \
-  --artifacts-dir /workspace/epiwatch_code/artifacts/gnn_real/panel3833 \
-  --batch-size 1'
-```
-
+The user does not want the old mean-pooling chromosome behavior preserved. `chromosome` should now mean chromosome-specific heads, not chromosome mean pooling.

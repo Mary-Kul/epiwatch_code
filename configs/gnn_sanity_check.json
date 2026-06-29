@@ -18,6 +18,6 @@
   "max_val_samples": 10,
   "max_test_samples": 10,
   "sanity_check": true,
-  "tensorboard_dir": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833/tensorboard/sanity_check",
+  "tensorboard_dir": null,
   "log_every_steps": 1
 }
