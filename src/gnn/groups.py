@@ -1,5 +1,6 @@
 from pathlib import Path
-
+import json
+import numpy as np
 import pandas as pd
 import torch
 
@@ -69,6 +70,43 @@ def load_gene_hub_groups(
     other_id = group_names.index("other")
     group_ids = torch.as_tensor([gene_to_id.get(gene, other_id) for gene in genes], dtype=torch.long)
     return group_ids, group_names
+
+
+def load_go_catalog(catalog_dir, cpg_sites=None):
+    from src.gnn.catalogs import load_expert_catalog
+    return load_expert_catalog(catalog_dir, cpg_sites=cpg_sites)
+
+
+def load_go_expert_groups(artifacts_dir):
+    go_dir = Path(artifacts_dir) / "go_experts"
+    if not (go_dir / "cpg_go_membership.npz").exists():
+        raise FileNotFoundError(f"GO expert artifacts not found in {go_dir}. Run build_go_experts.py first.")
+
+    with np.load(go_dir / "cpg_go_membership.npz") as data:
+        membership_matrix = data["matrix"]
+
+    with open(go_dir / "group_names.json", "r") as f:
+        group_names = json.load(f)
+
+    # membership_matrix has shape [n_experts, 3833]
+    # We add the unassigned expert to it
+    n_experts, num_cpgs = membership_matrix.shape
+
+    # Calculate unassigned mask
+    covered_mask = membership_matrix.sum(axis=0) > 0
+    unassigned_mask = ~covered_mask
+
+    if unassigned_mask.any():
+        unassigned_vec = unassigned_mask.astype(np.float32)
+        unassigned_vec /= unassigned_vec.sum()
+        membership_matrix = np.vstack([membership_matrix, unassigned_vec])
+    else:
+        # If all covered, just add a zero row for 'unassigned' if it's in group_names
+        if "unassigned" in group_names:
+            membership_matrix = np.vstack([membership_matrix, np.zeros(num_cpgs, dtype=np.float32)])
+
+    membership_matrix = torch.as_tensor(membership_matrix, dtype=torch.float32)
+    return membership_matrix, group_names
 
 
 def load_annotations(artifacts_dir, cpg_sites=None, annotation_path=None):

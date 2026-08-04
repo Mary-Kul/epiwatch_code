@@ -27,6 +27,8 @@ class GraphConfig:
     same_chrom_corr_threshold: float = 0.68
     local_corr_threshold: float = 0.66
     local_distance_bp: int = 100_000
+    edge_mode: str = "all"  # all | functional_only | functional_chromosome | functional_proximity | functional_gene | gene_chromosome
+    same_gene_corr_threshold: float = 0.66
 
 
 @dataclass(frozen=True)

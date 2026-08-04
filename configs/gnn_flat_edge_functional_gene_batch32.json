@@ -1,0 +1,23 @@
+{
+  "artifacts_dir": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833",
+  "data_root": "/workspace/data/computage_bench",
+  "panel_path": "/workspace/data/CpG_sites_names.tsv",
+  "split_json": "/workspace/data/computage_bench/computage_train_stratified_split.json",
+  "batch_size": 16,
+  "grad_accumulation_steps": 2,
+  "learning_rate": 0.0005,
+  "weight_decay": 0.005,
+  "epochs": 140,
+  "seed": 0,
+  "hidden_dim": 16,
+  "dropout": 0.2,
+  "conv_type": "gcn",
+  "pooling_mode": "flat",
+  "edge_mode": "functional_gene",
+  "corr_threshold": 0.70,
+  "same_chrom_corr_threshold": 0.68,
+  "local_corr_threshold": 0.66,
+  "same_gene_corr_threshold": 0.66,
+  "local_distance_bp": 100000,
+  "experiment_name": "gnn_age_flat_edge_functional_gene_batch32"
+}

@@ -1,0 +1,58 @@
+{
+  "readout_mode": "flat_plus_go_correction",
+  "pooling_mode": "flat",
+  "experiment_name": "gnn_e2_flat_plus_go_correction_batch32",
+  "split_json": "/workspace/data/computage_bench/gnn_e1e4_train_val_test_split.json",
+  "catalog_dir": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833/catalogs/go/go_bp_panel3833_v1",
+  "base_checkpoint": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833/experiments/_frozen_current_best_exp11b/models/gnn_age_flat.pt",
+  "base_load_mode": "strict_backbone",
+  "stages": [
+    {
+      "name": "phase_a_correction_only",
+      "epochs": 40,
+      "active_components": ["go_readout", "alpha"],
+      "lr_scale": 1.0
+    },
+    {
+      "name": "phase_b_unfreeze_flat_head",
+      "epochs": 40,
+      "active_components": ["flat_head", "go_readout", "alpha"],
+      "lr_scale": 1.0,
+      "component_lr_scales": {
+        "go_readout": 1.0,
+        "alpha": 1.0,
+        "flat_head": 0.1
+      }
+    },
+    {
+      "name": "phase_c_unfreeze_encoder",
+      "epochs": 60,
+      "active_components": ["encoder", "flat_head", "go_readout", "alpha"],
+      "lr_scale": 1.0,
+      "component_lr_scales": {
+        "go_readout": 1.0,
+        "alpha": 1.0,
+        "flat_head": 0.1,
+        "encoder": 0.02
+      }
+    }
+  ],
+  "artifacts_dir": "/workspace/epiwatch_code/artifacts/gnn_computage_train/panel3833",
+  "batch_size": 16,
+  "grad_accumulation_steps": 2,
+  "epochs": 140,
+  "seed": 0,
+  "learning_rate": 0.0005,
+  "weight_decay": 0.005,
+  "conv_type": "gcn",
+  "hidden_dim": 16,
+  "dropout": 0.2,
+  "edge_mode": "functional_chromosome",
+  "corr_threshold": 0.70,
+  "same_chrom_corr_threshold": 0.68,
+  "local_corr_threshold": 0.66,
+  "same_gene_corr_threshold": 0.66,
+  "local_distance_bp": 100000,
+  "early_stopping_patience": 15,
+  "scheduler_patience": 5
+}
